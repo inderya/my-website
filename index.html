@@ -263,6 +263,18 @@
             display: none;
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
         }
+
+        .storage-info {
+            position: fixed;
+            bottom: 20px;
+            left: 240px;
+            background-color: #2c3e50;
+            color: white;
+            padding: 10px 15px;
+            border-radius: 6px;
+            z-index: 1000;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+        }
     </style>
 </head>
 <body>
@@ -300,6 +312,9 @@
         </div>
     </div>
 
+    <!-- 存储信息 -->
+    <div class="storage-info" id="storage-info">存储空间: 0 MB / 200 MB</div>
+
     <!-- 提示消息 -->
     <div class="notification" id="notification"></div>
 
@@ -314,9 +329,6 @@
     </div>
 
     <script>
-        // 存储临时URL的映射表（避免页面刷新后失效，实际生产环境需后端存储）
-        const imageUrlMap = new Map();
-
         // 显示通知消息
         function showNotification(message, isSuccess = false) {
             const notification = document.getElementById('notification');
@@ -338,77 +350,158 @@
             progress.style.display = show ? 'block' : 'none';
         }
 
-        // 检查localStorage剩余容量
-        function checkLocalStorageCapacity(data) {
-            try {
-                // 估算存储所需空间
-                const testKey = 'test_capacity_' + Date.now();
-                localStorage.setItem(testKey, data);
-                localStorage.removeItem(testKey);
-                return true;
-            } catch (e) {
-                showNotification('本地存储已满，无法保存更多图片！', false);
-                return false;
-            }
-        }
+        // 计算存储空间使用情况
+        function calculateStorageUsage() {
+            let totalSize = 0;
 
-        // 使用localStorage来存储每个页面的图片元信息（替代Base64）
-        function savePageImages(pageId, images) {
-            // 只存储文件名称和类型，不存储完整Base64
-            const metaData = images.map(img => {
-                if (typeof img === 'object') {
-                    return {
-                        name: img.name,
-                        type: img.type,
-                        size: img.size,
-                        url: img.url
-                    };
+            for (let i = 1; i <= 8; i++) {
+                const key = `images_page${i}`;
+                const stored = localStorage.getItem(key);
+                if (stored) {
+                    // 计算字符串的字节大小
+                    const size = new Blob([stored]).size;
+                    totalSize += size;
                 }
-                return img;
-            });
-
-            // 检查存储容量
-            if (!checkLocalStorageCapacity(JSON.stringify(metaData))) {
-                return false;
             }
 
-            localStorage.setItem(`images_${pageId}`, JSON.stringify(metaData));
-            return true;
+            // 转换为MB并保留两位小数
+            const usageMB = (totalSize / (1024 * 1024)).toFixed(2);
+            document.getElementById('storage-info').textContent = `存储空间: ${usageMB} MB / 200 MB`;
+
+            return parseFloat(usageMB);
         }
 
-        function loadPageImages(pageId) {
-            const saved = localStorage.getItem(`images_${pageId}`);
-            if (!saved) return [];
+        // 使用IndexedDB来存储大量数据
+        let db;
 
-            const metaData = JSON.parse(saved);
-            // 恢复临时URL映射
-            metaData.forEach(item => {
-                if (item.url) {
-                    imageUrlMap.set(item.url, item);
-                }
+        function initDB() {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open('ImageGalleryDB', 1);
+
+                request.onerror = function (event) {
+                    console.error('数据库打开失败');
+                    reject(event.target.error);
+                };
+
+                request.onsuccess = function (event) {
+                    db = event.target.result;
+                    console.log('数据库打开成功');
+                    resolve(db);
+                };
+
+                request.onupgradeneeded = function (event) {
+                    db = event.target.result;
+
+                    // 创建对象仓库存储图片数据
+                    if (!db.objectStoreNames.contains('images')) {
+                        const objectStore = db.createObjectStore('images', { keyPath: 'id' });
+                        objectStore.createIndex('pageId', 'pageId', { unique: false });
+                    }
+                };
             });
-            return metaData;
+        }
+
+        // 保存页面图片到IndexedDB
+        function savePageImagesToDB(pageId, images) {
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction(['images'], 'readwrite');
+                const objectStore = transaction.objectStore('images');
+
+                // 先删除该页面的所有图片
+                const index = objectStore.index('pageId');
+                const getRequest = index.openCursor(IDBKeyRange.only(pageId));
+
+                getRequest.onsuccess = function (event) {
+                    const cursor = event.target.result;
+                    if (cursor && cursor.value.pageId === pageId) {
+                        cursor.delete();
+                        cursor.continue();
+                    } else {
+                        // 删除完成后，添加新图片
+                        if (images.length > 0) {
+                            images.forEach((src, index) => {
+                                const imageRecord = {
+                                    id: `${pageId}_${Date.now()}_${index}`,
+                                    pageId: pageId,
+                                    src: src
+                                };
+                                objectStore.add(imageRecord);
+                            });
+                        }
+                        resolve();
+                    }
+                };
+
+                transaction.oncomplete = function () {
+                    calculateStorageUsage();
+                };
+
+                transaction.onerror = function (event) {
+                    reject(event.target.error);
+                };
+            });
+        }
+
+        // 从IndexedDB加载页面图片
+        function loadPageImagesFromDB(pageId) {
+            return new Promise((resolve, reject) => {
+                const transaction = db.transaction(['images'], 'readonly');
+                const objectStore = transaction.objectStore('images');
+                const index = objectStore.index('pageId');
+
+                const request = index.getAll(IDBKeyRange.only(pageId));
+
+                request.onsuccess = function (event) {
+                    const results = event.target.result;
+                    const images = results.map(item => item.src);
+                    resolve(images);
+                };
+
+                request.onerror = function (event) {
+                    reject(event.target.error);
+                };
+            });
         }
 
         // 页面数据 - 每个页面独立的图片数组
         const pages = [
-            { id: 'page1', title: '斯卡蒂', images: loadPageImages('page1') },
-            { id: 'page2', title: '弗洛洛', images: loadPageImages('page2') },
-            { id: 'page3', title: '黑塔', images: loadPageImages('page3') },
-            { id: 'page4', title: '镜流', images: loadPageImages('page4') },
-            { id: 'page5', title: '其他', images: loadPageImages('page5') },
-            { id: 'page6', title: '其它2', images: loadPageImages('page6') },
-            { id: 'page7', title: '其它3', images: loadPageImages('page7') },
-            { id: 'page8', title: '其它4', images: loadPageImages('page8') }
+            { id: 'page1', title: '斯卡蒂', images: [] },
+            { id: 'page2', title: '弗洛洛', images: [] },
+            { id: 'page3', title: '黑塔', images: [] },
+            { id: 'page4', title: '镜流', images: [] },
+            { id: 'page5', title: '其他', images: [] },
+            { id: 'page6', title: '其它2', images: [] },
+            { id: 'page7', title: '其它3', images: [] },
+            { id: 'page8', title: '其它4', images: [] }
         ];
 
         let currentPage = 'page1';
         let currentImages = [];
 
         // 初始化页面
-        function initPage() {
-            updateNavigation();
-            loadPageContent();
+        async function initPage() {
+            try {
+                await initDB();
+                await loadAllPages();
+                updateNavigation();
+                loadPageContent();
+                calculateStorageUsage();
+            } catch (error) {
+                console.error('初始化失败:', error);
+                showNotification('初始化失败，请刷新页面重试', false);
+            }
+        }
+
+        // 加载所有页面的数据
+        async function loadAllPages() {
+            for (const page of pages) {
+                try {
+                    page.images = await loadPageImagesFromDB(page.id);
+                } catch (error) {
+                    console.error(`加载页面 ${page.id} 失败:`, error);
+                    page.images = [];
+                }
+            }
         }
 
         // 更新导航状态
@@ -426,7 +519,7 @@
         }
 
         // 加载当前页面内容
-        function loadPageContent() {
+        async function loadPageContent() {
             const pageData = pages.find(p => p.id === currentPage);
             currentImages = pageData.images;
             renderGallery();
@@ -437,14 +530,13 @@
             const gallery = document.getElementById('image-gallery');
             gallery.innerHTML = '';
 
-            currentImages.forEach((imgData, index) => {
+            currentImages.forEach((src, index) => {
                 const container = document.createElement('div');
                 container.className = 'image-container';
 
                 const img = document.createElement('img');
-                // 使用临时URL或原始URL
-                img.src = imgData.url || imgData;
-                img.alt = imgData.name || `图片 ${index + 1}`;
+                img.src = src;
+                img.alt = `图片 ${index + 1}`;
 
                 const deleteBtn = document.createElement('button');
                 deleteBtn.className = 'delete-btn';
@@ -459,25 +551,26 @@
                 container.appendChild(img);
                 container.appendChild(deleteBtn);
 
-                container.addEventListener('click', () => showImage(imgData.url || imgData));
+                container.addEventListener('click', () => showImage(src));
 
                 gallery.appendChild(container);
             });
         }
 
         // 删除指定索引的图片
-        function deleteImage(index) {
+        async function deleteImage(index) {
             if (confirm('确定要删除这张图片吗？')) {
                 const pageData = pages.find(p => p.id === currentPage);
-                // 释放临时URL
-                const imgData = pageData.images[index];
-                if (imgData.url) {
-                    URL.revokeObjectURL(imgData.url);
-                    imageUrlMap.delete(imgData.url);
-                }
                 pageData.images.splice(index, 1);
-                savePageImages(pageData.id, pageData.images);
-                loadPageContent(); // 重新加载当前页面内容
+
+                try {
+                    await savePageImagesToDB(pageData.id, pageData.images);
+                    await loadPageContent(); // 重新加载当前页面内容
+                    showNotification('图片删除成功', true);
+                } catch (error) {
+                    console.error('删除图片失败:', error);
+                    showNotification('删除图片失败', false);
+                }
             }
         }
 
@@ -516,14 +609,27 @@
             return true;
         }
 
-        // 处理文件上传（优化大文件处理）
+        // 检查总存储空间是否超过限制
+        function checkStorageLimit(newFileSize) {
+            const currentUsage = calculateStorageUsage();
+            const newTotal = currentUsage + (newFileSize / (1024 * 1024)); // 转换为MB
+
+            if (newTotal > 200) {
+                showNotification(`总存储空间将超过200MB限制，无法上传更多图片`, false);
+                return false;
+            }
+
+            return true;
+        }
+
+        // 处理文件上传
         async function handleFileUpload(files) {
             const pageData = pages.find(p => p.id === currentPage);
             let validFiles = [];
 
             // 验证所有文件
             for (let i = 0; i < files.length; i++) {
-                if (validateFile(files[i])) {
+                if (validateFile(files[i]) && checkStorageLimit(files[i].size)) {
                     validFiles.push(files[i]);
                 }
             }
@@ -533,54 +639,44 @@
             // 显示上传进度
             showUploadProgress(true);
 
-            try {
-                // 分批处理文件，避免一次性处理过多大文件
-                const batchSize = 3; // 每次处理3个文件
-                for (let i = 0; i < validFiles.length; i += batchSize) {
-                    const batch = validFiles.slice(i, i + batchSize);
-
-                    // 为每个文件创建临时URL（替代Base64）
-                    const batchPromises = batch.map(file => {
-                        return new Promise((resolve) => {
-                            try {
-                                // 创建临时URL，不会将整个文件加载到内存
-                                const objectUrl = URL.createObjectURL(file);
-                                const imgInfo = {
-                                    name: file.name,
-                                    type: file.type,
-                                    size: file.size,
-                                    url: objectUrl
-                                };
-                                pageData.images.push(imgInfo);
-                                imageUrlMap.set(objectUrl, imgInfo);
-                                resolve();
-                            } catch (e) {
-                                showNotification(`处理文件 ${file.name} 失败: ${e.message}`, false);
-                                resolve();
-                            }
-                        });
+            // 逐个处理文件以避免内存峰值
+            for (const file of validFiles) {
+                try {
+                    const result = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = function (e) {
+                            resolve(e.target.result);
+                        };
+                        reader.onerror = function () {
+                            reject(new Error('读取文件失败'));
+                        };
+                        reader.readAsDataURL(file);
                     });
 
-                    await Promise.all(batchPromises);
+                    pageData.images.push(result);
+                } catch (error) {
+                    console.error('处理文件失败:', error);
                 }
+            }
 
-                // 保存数据并更新界面
-                const saveSuccess = savePageImages(pageData.id, pageData.images);
-                if (saveSuccess && currentPage === pageData.id) {
-                    renderGallery();
+            try {
+                await savePageImagesToDB(pageData.id, pageData.images);
+                if (currentPage === pageData.id) {
+                    await renderGallery();
                 }
 
                 // 隐藏上传进度并显示完成消息
                 showUploadProgress(false);
                 showNotification(`成功上传 ${validFiles.length} 张图片`, true);
-            } catch (e) {
-                showNotification(`上传失败: ${e.message}`, false);
+            } catch (error) {
+                console.error('保存图片失败:', error);
                 showUploadProgress(false);
+                showNotification('保存图片失败', false);
             }
         }
 
         // 清空当前页面所有图片
-        function clearAllImages() {
+        async function clearAllImages() {
             if (currentImages.length === 0) {
                 showNotification('当前页面没有图片可删除！', false);
                 return;
@@ -588,28 +684,18 @@
 
             if (confirm('确定要删除当前页面的所有图片吗？此操作不可撤销！')) {
                 const pageData = pages.find(p => p.id === currentPage);
-                // 释放所有临时URL
-                pageData.images.forEach(imgData => {
-                    if (imgData.url) {
-                        URL.revokeObjectURL(imgData.url);
-                        imageUrlMap.delete(imgData.url);
-                    }
-                });
                 pageData.images = [];
-                savePageImages(pageData.id, pageData.images);
-                loadPageContent(); // 重新加载当前页面内容
-                showNotification('已清空当前页面所有图片', true);
+
+                try {
+                    await savePageImagesToDB(pageData.id, pageData.images);
+                    await loadPageContent(); // 重新加载当前页面内容
+                    showNotification('已清空当前页面所有图片', true);
+                } catch (error) {
+                    console.error('清空图片失败:', error);
+                    showNotification('清空图片失败', false);
+                }
             }
         }
-
-        // 页面卸载时清理临时URL
-        window.addEventListener('beforeunload', () => {
-            // 释放所有临时URL
-            imageUrlMap.forEach((value, url) => {
-                URL.revokeObjectURL(url);
-            });
-            imageUrlMap.clear();
-        });
 
         // 事件监听器
         document.getElementById('upload-btn').addEventListener('click', () => {
@@ -625,18 +711,22 @@
         document.getElementById('image-modal').addEventListener('click', hideImage);
 
         document.querySelectorAll('.sidebar li').forEach(li => {
-            li.addEventListener('click', () => {
+            li.addEventListener('click', async () => {
                 // 切换页面前保存当前页面的图片
                 if (currentPage) {
                     const currentData = pages.find(p => p.id === currentPage);
                     if (currentData) {
-                        savePageImages(currentData.id, currentData.images);
+                        try {
+                            await savePageImagesToDB(currentData.id, currentData.images);
+                        } catch (error) {
+                            console.error('保存当前页面失败:', error);
+                        }
                     }
                 }
 
                 currentPage = li.dataset.page;
                 updateNavigation();
-                loadPageContent();
+                await loadPageContent();
             });
         });
 
