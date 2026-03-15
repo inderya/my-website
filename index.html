@@ -155,37 +155,7 @@
                 max-width: 100%;
                 max-height: 100%;
                 object-fit: contain;
-                transition: opacity 0.3s ease;
             }
-
-        .image-placeholder {
-            width: 100%;
-            height: 100%;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            background-color: #f8f9fa;
-            color: #6c757d;
-        }
-
-        .image-loader {
-            width: 30px;
-            height: 30px;
-            border: 3px solid rgba(0, 0, 0, 0.1);
-            border-top: 3px solid #3498db;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        }
-
-        @keyframes spin {
-            0% {
-                transform: rotate(0deg);
-            }
-
-            100% {
-                transform: rotate(360deg);
-            }
-        }
 
         .delete-btn {
             position: absolute;
@@ -344,6 +314,9 @@
     </div>
 
     <script>
+        // 存储临时URL的映射表（避免页面刷新后失效，实际生产环境需后端存储）
+        const imageUrlMap = new Map();
+
         // 显示通知消息
         function showNotification(message, isSuccess = false) {
             const notification = document.getElementById('notification');
@@ -365,14 +338,56 @@
             progress.style.display = show ? 'block' : 'none';
         }
 
-        // 使用localStorage来存储每个页面的图片
+        // 检查localStorage剩余容量
+        function checkLocalStorageCapacity(data) {
+            try {
+                // 估算存储所需空间
+                const testKey = 'test_capacity_' + Date.now();
+                localStorage.setItem(testKey, data);
+                localStorage.removeItem(testKey);
+                return true;
+            } catch (e) {
+                showNotification('本地存储已满，无法保存更多图片！', false);
+                return false;
+            }
+        }
+
+        // 使用localStorage来存储每个页面的图片元信息（替代Base64）
         function savePageImages(pageId, images) {
-            localStorage.setItem(`images_${pageId}`, JSON.stringify(images));
+            // 只存储文件名称和类型，不存储完整Base64
+            const metaData = images.map(img => {
+                if (typeof img === 'object') {
+                    return {
+                        name: img.name,
+                        type: img.type,
+                        size: img.size,
+                        url: img.url
+                    };
+                }
+                return img;
+            });
+
+            // 检查存储容量
+            if (!checkLocalStorageCapacity(JSON.stringify(metaData))) {
+                return false;
+            }
+
+            localStorage.setItem(`images_${pageId}`, JSON.stringify(metaData));
+            return true;
         }
 
         function loadPageImages(pageId) {
             const saved = localStorage.getItem(`images_${pageId}`);
-            return saved ? JSON.parse(saved) : [];
+            if (!saved) return [];
+
+            const metaData = JSON.parse(saved);
+            // 恢复临时URL映射
+            metaData.forEach(item => {
+                if (item.url) {
+                    imageUrlMap.set(item.url, item);
+                }
+            });
+            return metaData;
         }
 
         // 页面数据 - 每个页面独立的图片数组
@@ -422,20 +437,15 @@
             const gallery = document.getElementById('image-gallery');
             gallery.innerHTML = '';
 
-            currentImages.forEach((src, index) => {
+            currentImages.forEach((imgData, index) => {
                 const container = document.createElement('div');
                 container.className = 'image-container';
 
-                // 创建加载占位符
-                const placeholder = document.createElement('div');
-                placeholder.className = 'image-placeholder';
-                const loader = document.createElement('div');
-                loader.className = 'image-loader';
-                placeholder.appendChild(loader);
+                const img = document.createElement('img');
+                // 使用临时URL或原始URL
+                img.src = imgData.url || imgData;
+                img.alt = imgData.name || `图片 ${index + 1}`;
 
-                container.appendChild(placeholder);
-
-                // 创建删除按钮
                 const deleteBtn = document.createElement('button');
                 deleteBtn.className = 'delete-btn';
                 deleteBtn.innerHTML = '×';
@@ -446,20 +456,12 @@
                     deleteImage(index);
                 });
 
+                container.appendChild(img);
                 container.appendChild(deleteBtn);
 
-                // 延迟加载图片
-                setTimeout(() => {
-                    const img = document.createElement('img');
-                    img.src = src;
-                    img.alt = `图片 ${index + 1}`;
+                container.addEventListener('click', () => showImage(imgData.url || imgData));
 
-                    // 替换占位符为实际图片
-                    container.replaceChild(img, placeholder);
-
-                    container.addEventListener('click', () => showImage(src));
-                }, 10); // 短暂延迟避免阻塞
-
+                gallery.appendChild(container);
             });
         }
 
@@ -467,6 +469,12 @@
         function deleteImage(index) {
             if (confirm('确定要删除这张图片吗？')) {
                 const pageData = pages.find(p => p.id === currentPage);
+                // 释放临时URL
+                const imgData = pageData.images[index];
+                if (imgData.url) {
+                    URL.revokeObjectURL(imgData.url);
+                    imageUrlMap.delete(imgData.url);
+                }
                 pageData.images.splice(index, 1);
                 savePageImages(pageData.id, pageData.images);
                 loadPageContent(); // 重新加载当前页面内容
@@ -508,7 +516,7 @@
             return true;
         }
 
-        // 处理文件上传
+        // 处理文件上传（优化大文件处理）
         async function handleFileUpload(files) {
             const pageData = pages.find(p => p.id === currentPage);
             let validFiles = [];
@@ -525,73 +533,50 @@
             // 显示上传进度
             showUploadProgress(true);
 
-            // 逐个处理文件
-            for (const file of validFiles) {
-                try {
-                    // 使用Object URL而不是Base64 Data URL
-                    const objectUrl = URL.createObjectURL(file);
-                    pageData.images.push(objectUrl);
+            try {
+                // 分批处理文件，避免一次性处理过多大文件
+                const batchSize = 3; // 每次处理3个文件
+                for (let i = 0; i < validFiles.length; i += batchSize) {
+                    const batch = validFiles.slice(i, i + batchSize);
 
-                    // 保存数据
-                    savePageImages(pageData.id, pageData.images);
+                    // 为每个文件创建临时URL（替代Base64）
+                    const batchPromises = batch.map(file => {
+                        return new Promise((resolve) => {
+                            try {
+                                // 创建临时URL，不会将整个文件加载到内存
+                                const objectUrl = URL.createObjectURL(file);
+                                const imgInfo = {
+                                    name: file.name,
+                                    type: file.type,
+                                    size: file.size,
+                                    url: objectUrl
+                                };
+                                pageData.images.push(imgInfo);
+                                imageUrlMap.set(objectUrl, imgInfo);
+                                resolve();
+                            } catch (e) {
+                                showNotification(`处理文件 ${file.name} 失败: ${e.message}`, false);
+                                resolve();
+                            }
+                        });
+                    });
 
-                    // 如果是当前页面，则添加到画廊
-                    if (currentPage === pageData.id) {
-                        addImageToGallery(objectUrl);
-                    }
-                } catch (error) {
-                    console.error('处理文件时出错:', error);
+                    await Promise.all(batchPromises);
                 }
+
+                // 保存数据并更新界面
+                const saveSuccess = savePageImages(pageData.id, pageData.images);
+                if (saveSuccess && currentPage === pageData.id) {
+                    renderGallery();
+                }
+
+                // 隐藏上传进度并显示完成消息
+                showUploadProgress(false);
+                showNotification(`成功上传 ${validFiles.length} 张图片`, true);
+            } catch (e) {
+                showNotification(`上传失败: ${e.message}`, false);
+                showUploadProgress(false);
             }
-
-            // 隐藏上传进度并显示完成消息
-            showUploadProgress(false);
-            showNotification(`成功上传 ${validFiles.length} 张图片`, true);
-        }
-
-        // 将新图片添加到画廊
-        function addImageToGallery(src) {
-            const gallery = document.getElementById('image-gallery');
-            const index = currentImages.length - 1; // 新图片的索引
-
-            const container = document.createElement('div');
-            container.className = 'image-container';
-
-            // 创建加载占位符
-            const placeholder = document.createElement('div');
-            placeholder.className = 'image-placeholder';
-            const loader = document.createElement('div');
-            loader.className = 'image-loader';
-            placeholder.appendChild(loader);
-
-            container.appendChild(placeholder);
-
-            // 创建删除按钮
-            const deleteBtn = document.createElement('button');
-            deleteBtn.className = 'delete-btn';
-            deleteBtn.innerHTML = '×';
-            deleteBtn.title = '删除图片';
-
-            deleteBtn.addEventListener('click', (e) => {
-                e.stopPropagation(); // 阻止冒泡到容器点击事件
-                deleteImage(index);
-            });
-
-            container.appendChild(deleteBtn);
-
-            // 延迟加载图片
-            setTimeout(() => {
-                const img = document.createElement('img');
-                img.src = src;
-                img.alt = `图片 ${index + 1}`;
-
-                // 替换占位符为实际图片
-                container.replaceChild(img, placeholder);
-
-                container.addEventListener('click', () => showImage(src));
-            }, 10); // 短暂延迟避免阻塞
-
-            gallery.appendChild(container);
         }
 
         // 清空当前页面所有图片
@@ -603,22 +588,28 @@
 
             if (confirm('确定要删除当前页面的所有图片吗？此操作不可撤销！')) {
                 const pageData = pages.find(p => p.id === currentPage);
-
-                // 释放Object URLs
-                pageData.images.forEach(url => {
-                    try {
-                        URL.revokeObjectURL(url);
-                    } catch (e) {
-                        console.warn('无法释放URL:', e);
+                // 释放所有临时URL
+                pageData.images.forEach(imgData => {
+                    if (imgData.url) {
+                        URL.revokeObjectURL(imgData.url);
+                        imageUrlMap.delete(imgData.url);
                     }
                 });
-
                 pageData.images = [];
                 savePageImages(pageData.id, pageData.images);
                 loadPageContent(); // 重新加载当前页面内容
                 showNotification('已清空当前页面所有图片', true);
             }
         }
+
+        // 页面卸载时清理临时URL
+        window.addEventListener('beforeunload', () => {
+            // 释放所有临时URL
+            imageUrlMap.forEach((value, url) => {
+                URL.revokeObjectURL(url);
+            });
+            imageUrlMap.clear();
+        });
 
         // 事件监听器
         document.getElementById('upload-btn').addEventListener('click', () => {
