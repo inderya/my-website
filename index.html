@@ -155,7 +155,37 @@
                 max-width: 100%;
                 max-height: 100%;
                 object-fit: contain;
+                transition: opacity 0.3s ease;
             }
+
+        .image-placeholder {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background-color: #f8f9fa;
+            color: #6c757d;
+        }
+
+        .image-loader {
+            width: 30px;
+            height: 30px;
+            border: 3px solid rgba(0, 0, 0, 0.1);
+            border-top: 3px solid #3498db;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
 
         .delete-btn {
             position: absolute;
@@ -396,10 +426,16 @@
                 const container = document.createElement('div');
                 container.className = 'image-container';
 
-                const img = document.createElement('img');
-                img.src = src;
-                img.alt = `图片 ${index + 1}`;
+                // 创建加载占位符
+                const placeholder = document.createElement('div');
+                placeholder.className = 'image-placeholder';
+                const loader = document.createElement('div');
+                loader.className = 'image-loader';
+                placeholder.appendChild(loader);
 
+                container.appendChild(placeholder);
+
+                // 创建删除按钮
                 const deleteBtn = document.createElement('button');
                 deleteBtn.className = 'delete-btn';
                 deleteBtn.innerHTML = '×';
@@ -410,12 +446,20 @@
                     deleteImage(index);
                 });
 
-                container.appendChild(img);
                 container.appendChild(deleteBtn);
 
-                container.addEventListener('click', () => showImage(src));
+                // 延迟加载图片
+                setTimeout(() => {
+                    const img = document.createElement('img');
+                    img.src = src;
+                    img.alt = `图片 ${index + 1}`;
 
-                gallery.appendChild(container);
+                    // 替换占位符为实际图片
+                    container.replaceChild(img, placeholder);
+
+                    container.addEventListener('click', () => showImage(src));
+                }, 10); // 短暂延迟避免阻塞
+
             });
         }
 
@@ -481,32 +525,73 @@
             // 显示上传进度
             showUploadProgress(true);
 
-            // 使用Promise.all来异步处理所有有效文件
-            const promises = validFiles.map(file => {
-                return new Promise((resolve) => {
-                    const reader = new FileReader();
-                    reader.onload = function (e) {
-                        pageData.images.push(e.target.result);
-                        resolve();
-                    };
-                    reader.onerror = function () {
-                        resolve(); // 即使出错也继续处理其他文件
-                    };
-                    reader.readAsDataURL(file);
-                });
-            });
+            // 逐个处理文件
+            for (const file of validFiles) {
+                try {
+                    // 使用Object URL而不是Base64 Data URL
+                    const objectUrl = URL.createObjectURL(file);
+                    pageData.images.push(objectUrl);
 
-            await Promise.all(promises);
+                    // 保存数据
+                    savePageImages(pageData.id, pageData.images);
 
-            // 保存数据并更新界面
-            savePageImages(pageData.id, pageData.images);
-            if (currentPage === pageData.id) {
-                renderGallery();
+                    // 如果是当前页面，则添加到画廊
+                    if (currentPage === pageData.id) {
+                        addImageToGallery(objectUrl);
+                    }
+                } catch (error) {
+                    console.error('处理文件时出错:', error);
+                }
             }
 
             // 隐藏上传进度并显示完成消息
             showUploadProgress(false);
             showNotification(`成功上传 ${validFiles.length} 张图片`, true);
+        }
+
+        // 将新图片添加到画廊
+        function addImageToGallery(src) {
+            const gallery = document.getElementById('image-gallery');
+            const index = currentImages.length - 1; // 新图片的索引
+
+            const container = document.createElement('div');
+            container.className = 'image-container';
+
+            // 创建加载占位符
+            const placeholder = document.createElement('div');
+            placeholder.className = 'image-placeholder';
+            const loader = document.createElement('div');
+            loader.className = 'image-loader';
+            placeholder.appendChild(loader);
+
+            container.appendChild(placeholder);
+
+            // 创建删除按钮
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'delete-btn';
+            deleteBtn.innerHTML = '×';
+            deleteBtn.title = '删除图片';
+
+            deleteBtn.addEventListener('click', (e) => {
+                e.stopPropagation(); // 阻止冒泡到容器点击事件
+                deleteImage(index);
+            });
+
+            container.appendChild(deleteBtn);
+
+            // 延迟加载图片
+            setTimeout(() => {
+                const img = document.createElement('img');
+                img.src = src;
+                img.alt = `图片 ${index + 1}`;
+
+                // 替换占位符为实际图片
+                container.replaceChild(img, placeholder);
+
+                container.addEventListener('click', () => showImage(src));
+            }, 10); // 短暂延迟避免阻塞
+
+            gallery.appendChild(container);
         }
 
         // 清空当前页面所有图片
@@ -518,6 +603,16 @@
 
             if (confirm('确定要删除当前页面的所有图片吗？此操作不可撤销！')) {
                 const pageData = pages.find(p => p.id === currentPage);
+
+                // 释放Object URLs
+                pageData.images.forEach(url => {
+                    try {
+                        URL.revokeObjectURL(url);
+                    } catch (e) {
+                        console.warn('无法释放URL:', e);
+                    }
+                });
+
                 pageData.images = [];
                 savePageImages(pageData.id, pageData.images);
                 loadPageContent(); // 重新加载当前页面内容
