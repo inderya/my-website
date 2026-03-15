@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>歌蒂鲨蒂蒂的画廊</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: "黑体", Arial, sans-serif;
+            background-color: #f0f0f0;
+            color: #333;
+            display: flex;
+            min-height: 100vh;
+        }
+
+        .sidebar {
+            width: 200px;
+            background-color: #333;
+            color: white;
+            height: 100vh;
+            position: fixed;
+            left: 0;
+            top: 0;
+            padding-top: 60px;
+        }
+
+            .sidebar ul {
+                list-style: none;
+            }
+
+            .sidebar li {
+                padding: 15px 20px;
+                cursor: pointer;
+                transition: background-color 0.3s;
+            }
+
+                .sidebar li:hover {
+                    background-color: #555;
+                }
+
+                .sidebar li.active {
+                    background-color: #777;
+                }
+
+        .main-content {
+            flex: 1;
+            margin-left: 200px;
+            padding: 20px;
+        }
+
+        .header {
+            background-color: #222;
+            color: white;
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            position: fixed;
+            top: 0;
+            left: 200px;
+            right: 0;
+            z-index: 100;
+        }
+
+        .header-title {
+            font-size: 1.5em;
+            font-weight: bold;
+        }
+
+        .action-buttons {
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn {
+            background-color: #444;
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            cursor: pointer;
+            border-radius: 4px;
+            font-family: "黑体", Arial, sans-serif;
+        }
+
+            .btn:hover {
+                background-color: #666;
+            }
+
+            .btn.delete {
+                background-color: #d32f2f;
+            }
+
+                .btn.delete:hover {
+                    background-color: #b71c1c;
+                }
+
+        .content-area {
+            margin-top: 80px;
+            padding: 20px 0;
+        }
+
+        .gallery {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+            gap: 20px;
+            padding: 20px 0;
+        }
+
+        .image-container {
+            width: 256px;
+            height: 256px;
+            border: 1px solid #ccc;
+            background-color: white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            overflow: hidden;
+            cursor: pointer;
+            position: relative;
+        }
+
+            .image-container img {
+                max-width: 100%;
+                max-height: 100%;
+                object-fit: contain;
+            }
+
+        .delete-btn {
+            position: absolute;
+            top: 5px;
+            right: 5px;
+            background-color: rgba(211, 47, 47, 0.8);
+            color: white;
+            border: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            cursor: pointer;
+            display: none;
+            font-size: 14px;
+            line-height: 1;
+            z-index: 10;
+        }
+
+        .image-container:hover .delete-btn {
+            display: block;
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .modal-content {
+            max-width: 90%;
+            max-height: 90%;
+        }
+
+        .modal img {
+            max-width: 90vw;
+            max-height: 90vh;
+        }
+    </style>
+</head>
+<body>
+    <!-- 侧边栏 -->
+    <div class="sidebar">
+        <ul id="nav-list">
+            <li data-page="page1" class="active">斯卡蒂</li>
+            <li data-page="page2">弗洛洛</li>
+            <li data-page="page3">黑塔</li>
+            <li data-page="page4">镜流</li>
+            <li data-page="page5">其他</li>
+            <li data-page="page6">其它2</li>
+            <li data-page="page7">其它3</li>
+            <li data-page="page8">其它4</li>
+        </ul>
+    </div>
+
+    <!-- 主内容区 -->
+    <div class="main-content">
+        <!-- 顶部栏 -->
+        <div class="header">
+            <div class="header-title" id="current-title">斯卡蒂</div>
+            <div class="action-buttons">
+                <button class="btn" id="upload-btn">上传图片</button>
+                <button class="btn delete" id="clear-all-btn">清空全部</button>
+            </div>
+            <input type="file" id="file-input" accept="image/*" style="display: none;" multiple>
+        </div>
+
+        <!-- 内容区 -->
+        <div class="content-area">
+            <div class="gallery" id="image-gallery">
+                <!-- 图片将通过JavaScript动态添加 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- 放大模态框 -->
+    <div class="modal" id="image-modal">
+        <div class="modal-content">
+            <img id="modal-img" src="" alt="放大图片">
+        </div>
+    </div>
+
+    <script>
+        // 使用localStorage来存储每个页面的图片
+        function savePageImages(pageId, images) {
+            localStorage.setItem(`images_${pageId}`, JSON.stringify(images));
+        }
+
+        function loadPageImages(pageId) {
+            const saved = localStorage.getItem(`images_${pageId}`);
+            return saved ? JSON.parse(saved) : [];
+        }
+
+        // 页面数据 - 每个页面独立的图片数组
+        const pages = [
+            { id: 'page1', title: '斯卡蒂', images: loadPageImages('page1') },
+            { id: 'page2', title: '弗洛洛', images: loadPageImages('page2') },
+            { id: 'page3', title: '黑塔', images: loadPageImages('page3') },
+            { id: 'page4', title: '镜流', images: loadPageImages('page4') },
+            { id: 'page5', title: '其他', images: loadPageImages('page5') },
+            { id: 'page6', title: '其它2', images: loadPageImages('page6') },
+            { id: 'page7', title: '其它3', images: loadPageImages('page7') },
+            { id: 'page8', title: '其它4', images: loadPageImages('page8') }
+        ];
+
+        let currentPage = 'page1';
+        let currentImages = [];
+
+        // 初始化页面
+        function initPage() {
+            updateNavigation();
+            loadPageContent();
+        }
+
+        // 更新导航状态
+        function updateNavigation() {
+            document.querySelectorAll('.sidebar li').forEach(li => {
+                if (li.dataset.page === currentPage) {
+                    li.classList.add('active');
+                } else {
+                    li.classList.remove('active');
+                }
+            });
+
+            document.getElementById('current-title').textContent =
+                pages.find(p => p.id === currentPage).title;
+        }
+
+        // 加载当前页面内容
+        function loadPageContent() {
+            const pageData = pages.find(p => p.id === currentPage);
+            currentImages = pageData.images;
+            renderGallery();
+        }
+
+        // 渲染图片画廊
+        function renderGallery() {
+            const gallery = document.getElementById('image-gallery');
+            gallery.innerHTML = '';
+
+            currentImages.forEach((src, index) => {
+                const container = document.createElement('div');
+                container.className = 'image-container';
+
+                const img = document.createElement('img');
+                img.src = src;
+                img.alt = `图片 ${index + 1}`;
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.className = 'delete-btn';
+                deleteBtn.innerHTML = '×';
+                deleteBtn.title = '删除图片';
+
+                deleteBtn.addEventListener('click', (e) => {
+                    e.stopPropagation(); // 阻止冒泡到容器点击事件
+                    deleteImage(index);
+                });
+
+                container.appendChild(img);
+                container.appendChild(deleteBtn);
+
+                container.addEventListener('click', () => showImage(src));
+
+                gallery.appendChild(container);
+            });
+        }
+
+        // 删除指定索引的图片
+        function deleteImage(index) {
+            if (confirm('确定要删除这张图片吗？')) {
+                const pageData = pages.find(p => p.id === currentPage);
+                pageData.images.splice(index, 1);
+                savePageImages(pageData.id, pageData.images);
+                loadPageContent(); // 重新加载当前页面内容
+            }
+        }
+
+        // 显示放大图片
+        function showImage(src) {
+            const modal = document.getElementById('image-modal');
+            const modalImg = document.getElementById('modal-img');
+
+            modalImg.src = src;
+            modal.style.display = 'flex';
+        }
+
+        // 隐藏放大图片
+        function hideImage() {
+            document.getElementById('image-modal').style.display = 'none';
+        }
+
+        // 处理文件上传
+        function handleFileUpload(files) {
+            const pageData = pages.find(p => p.id === currentPage);
+
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                if (file.type.startsWith('image/')) {
+                    const reader = new FileReader();
+                    reader.onload = function (e) {
+                        pageData.images.push(e.target.result);
+                        savePageImages(pageData.id, pageData.images);
+                        if (currentPage === pageData.id) {
+                            renderGallery();
+                        }
+                    };
+                    reader.readAsDataURL(file);
+                }
+            }
+        }
+
+        // 清空当前页面所有图片
+        function clearAllImages() {
+            if (currentImages.length === 0) {
+                alert('当前页面没有图片可删除！');
+                return;
+            }
+
+            if (confirm('确定要删除当前页面的所有图片吗？此操作不可撤销！')) {
+                const pageData = pages.find(p => p.id === currentPage);
+                pageData.images = [];
+                savePageImages(pageData.id, pageData.images);
+                loadPageContent(); // 重新加载当前页面内容
+            }
+        }
+
+        // 事件监听器
+        document.getElementById('upload-btn').addEventListener('click', () => {
+            document.getElementById('file-input').click();
+        });
+
+        document.getElementById('file-input').addEventListener('change', (e) => {
+            handleFileUpload(e.target.files);
+        });
+
+        document.getElementById('clear-all-btn').addEventListener('click', clearAllImages);
+
+        document.getElementById('image-modal').addEventListener('click', hideImage);
+
+        document.querySelectorAll('.sidebar li').forEach(li => {
+            li.addEventListener('click', () => {
+                // 切换页面前保存当前页面的图片
+                if (currentPage) {
+                    const currentData = pages.find(p => p.id === currentPage);
+                    if (currentData) {
+                        savePageImages(currentData.id, currentData.images);
+                    }
+                }
+
+                currentPage = li.dataset.page;
+                updateNavigation();
+                loadPageContent();
+            });
+        });
+
+        // 初始化页面
+        initPage();
+    </script>
+</body>
+</html>
